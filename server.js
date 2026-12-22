@@ -45,7 +45,7 @@ function send(ws, obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o
 
 /* ---------- questions ---------- */
 const usedIds = new Set(); // built-in questions already asked since the server started
-const toQ = (q) => ({ cat: q.cat, text: q.text, options: q.options.slice(), correct: q.correct, seconds: q.seconds || 20 });
+const toQ = (q) => ({ k: q.id, cat: q.cat, text: q.text, options: q.options.slice(), correct: q.correct, seconds: q.seconds || 20 });
 function builtinQuestions({ cat, diff, n }) {
   const pool = BANK.filter((q) => (!cat || cat === 'all' || q.cat === cat) && (!diff || diff === 'any' || q.diff === diff));
   return shuffle(pool.slice()).slice(0, n).map(toQ);
@@ -53,13 +53,14 @@ function builtinQuestions({ cat, diff, n }) {
 /* Always returns exactly n questions (the bank has more than 30), avoiding repeats.
    Order: the chosen topic + difficulty, then the topic at any difficulty, then anything else.
    Once every question has been used, the memory resets. */
-function pickBuiltin({ cat, diff, n }) {
+function pickBuiltin({ cat, diff, n, seen }) {
+  seen = seen instanceof Set ? seen : new Set();
   const wantCat = (q) => !cat || cat === 'all' || q.cat === cat;
   const wantDiff = (q) => !diff || diff === 'any' || q.diff === diff;
   const chosen = [], note = [];
   const take = (list) => { for (const q of shuffle(list.slice())) { if (chosen.length >= n) return; if (!chosen.includes(q)) chosen.push(q); } };
-  const fresh = (q) => !usedIds.has(q.id);
-  if (BANK.filter(fresh).length < n) { usedIds.clear(); note.push('Every question has been used, so they start again.'); }
+  let fresh = (q) => !usedIds.has(q.id) && !seen.has(q.id);
+  if (BANK.filter(fresh).length < n) { usedIds.clear(); seen = new Set(); fresh = (q) => true; note.push('Every question has been used, so they start again.'); }
   take(BANK.filter((q) => fresh(q) && wantCat(q) && wantDiff(q)));
   const exact = chosen.length;
   take(BANK.filter((q) => fresh(q) && wantCat(q)));
@@ -70,13 +71,14 @@ function pickBuiltin({ cat, diff, n }) {
   return { qs: shuffle(chosen).map(toQ), note: note.join(' ') };
 }
 const TDB_SECONDS = { easy: 15, medium: 20, hard: 25 };
+function hashText(t) { let h = 2166136261; const s = String(t).toLowerCase().replace(/[^a-z0-9]/g, ''); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return 't' + (h >>> 0).toString(36); }
 function mapOpenTdb(json) {
   if (!json || json.response_code !== 0 || !Array.isArray(json.results)) return [];
   const dec = (v) => decodeURIComponent(String(v));
   return json.results.map((r) => {
     const right = dec(r.correct_answer);
     const options = shuffle([right].concat((r.incorrect_answers || []).map(dec)));
-    return { cat: dec(r.category), text: dec(r.question), options, correct: options.indexOf(right), seconds: TDB_SECONDS[r.difficulty] || 20 };
+    return { k: hashText(dec(r.question)), cat: dec(r.category), text: dec(r.question), options, correct: options.indexOf(right), seconds: TDB_SECONDS[r.difficulty] || 20 };
   }).filter((q) => q.options.length >= 2 && q.options.length <= 4 && q.correct >= 0);
 }
 const TDB_BASE = process.env.TDB_BASE || 'https://opentdb.com';
@@ -97,18 +99,18 @@ async function tdbGet(pathAndQuery) {
     return await res.json();
   } finally { clearTimeout(timer); }
 }
-async function openTdbQuestions({ cat, diff, n }) {
+async function openTdbQuestions({ cat, diff, n, seen }) {
   if (!tdbToken) {
     try { const t = await tdbGet('/api_token.php?command=request'); if (t && t.token) tdbToken = t.token; } catch (e) { /* works without a token */ }
   }
   let q = '/api.php?amount=' + n + '&type=multiple&encode=url3986';
   if (cat && cat !== 'all' && /^\d+$/.test(String(cat))) q += '&category=' + cat;
   if (diff && diff !== 'any' && /^(easy|medium|hard)$/.test(diff)) q += '&difficulty=' + diff;
-  let amount = n;
+  let amount = Math.min(50, n + (seen && seen.size ? 10 : 0));
   for (let attempt = 0; attempt < 4; attempt++) {
     const json = await tdbGet(q.replace(/amount=\d+/, 'amount=' + amount) + (tdbToken ? '&token=' + tdbToken : ''));
     const code = json && json.response_code;
-    if (code === 0) return mapOpenTdb(json);
+    if (code === 0) { const all = mapOpenTdb(json), seenSet = seen || new Set(); return all.filter((x) => !seenSet.has(x.k)).concat(all.filter((x) => seenSet.has(x.k))).slice(0, n); }
     if (code === 4 && tdbToken) { // every question for this choice was used: start the session over
       try { await tdbGet('/api_token.php?command=reset&token=' + tdbToken); } catch (e) { tdbToken = ''; }
       continue;
@@ -122,17 +124,18 @@ async function openTdbQuestions({ cat, diff, n }) {
 }
 async function loadQuestions(opts) {
   const n = Math.min(Math.max(parseInt(opts.n, 10) || 10, 1), 30);
-  const o = { cat: opts.cat, diff: opts.diff, n };
+  const seen = new Set((Array.isArray(opts.seen) ? opts.seen : []).filter((x) => typeof x === 'string' && x.length <= 14).slice(0, 800));
+  const o = { cat: opts.cat, diff: opts.diff, n, seen };
   if (opts.source === 'opentdb') {
     try {
       const qs = await openTdbQuestions(o);
       if (qs.length >= n) return { qs: qs.slice(0, n), note: '' };
       if (qs.length) {
-        const extra = pickBuiltin({ cat: 'all', diff: o.diff, n: n - qs.length });
+        const extra = pickBuiltin({ cat: 'all', diff: o.diff, n: n - qs.length, seen });
         return { qs: qs.concat(extra.qs), note: 'Open Trivia DB only had ' + qs.length + ' for that choice, so ' + extra.qs.length + ' built-in questions were added.' };
       }
     } catch (e) { console.warn('[quiz] Open Trivia DB failed:', e.message); }
-    const fb = pickBuiltin({ cat: 'all', diff: o.diff, n });
+    const fb = pickBuiltin({ cat: 'all', diff: o.diff, n, seen });
     return { qs: fb.qs, note: 'Open Trivia DB did not answer, so built-in questions were used.' };
   }
   return pickBuiltin(o);
@@ -240,6 +243,7 @@ async function startGame(opts) {
   if (!result.qs.length) { sendHost(); return send(hostWs, { t: 'toast', msg: 'No questions match those settings.' }); }
   if (result.note) send(hostWs, { t: 'toast', msg: result.note });
   G.deck = result.qs;
+  send(hostWs, { t: 'seen', keys: result.qs.map((q) => q.k).filter(Boolean) });
   G.players.forEach((p) => { p.pts = 0; p.last = 0; p.answer = null; });
   openQuestion(0);
 }
@@ -321,7 +325,7 @@ const server = http.createServer((req, res) => {
   sendFile(res, file);
 });
 
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16384 });
 wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
