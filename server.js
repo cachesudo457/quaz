@@ -20,7 +20,7 @@ if (!HOST_KEY) {
 }
 
 const PUBLIC = path.join(__dirname, 'public');
-const HOSTDIR = path.join(__dirname, '..', 'docs');
+const HOSTDIR = [path.join(__dirname, 'docs'), path.join(__dirname, '..', 'docs')].find(d => fs.existsSync(path.join(d, 'index.html'))) || path.join(__dirname, 'docs');
 const BANK = JSON.parse(fs.readFileSync(path.join(__dirname, 'bank.json'), 'utf8')).items;
 const BUILTIN_CATS = Array.from(new Set(BANK.map((q) => q.cat))).sort();
 const TDB_CATS = [
