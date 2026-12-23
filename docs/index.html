@@ -226,7 +226,7 @@ input[type=text]:focus,textarea:focus,select:focus{border-color:var(--btn-bg);ou
 var $=function(s){return document.querySelector(s)};
 var root=$('#app'),LET=['A','B','C','D'];
 var S={authed:false,key:'',st:null,cfg:null,offset:0,tv:false,needKey:false,keyErr:'',retry:0,stop:false,dirty:false,ws:null,note:'',
-  sel:{src:'opentdb',cat:'all',diff:'any',n:10}};
+  sel:{src:'opentdb',cat:'all',diff:'any',n:10,aus:'lots'}};
 try{S.key=localStorage.getItem('quizHostKey')||''}catch(e){}
 try{S.seen=JSON.parse(localStorage.getItem('quizSeen')||'[]')}catch(e){S.seen=[]}
 if(!Array.isArray(S.seen))S.seen=[];
@@ -372,6 +372,7 @@ function hostLobby(){
       pick('Questions from','c-src',[['opentdb','Internet (Open Trivia DB)'],['builtin','Built-in ('+(cfg.bankSize||0)+')']],sel.src,function(v){sel.src=v;sel.cat='all'}),
       pick('Category','c-cat',catOpts,sel.cat,function(v){sel.cat=v}),
       pick('Difficulty','c-diff',[['any','Any difficulty'],['easy','Easy'],['medium','Medium'],['hard','Hard']],sel.diff,function(v){sel.diff=v}),
+      pick('Australian questions',  'c-aus',[['lots','Lots (about half)'],['some','Some (about a quarter)'],['none','None']],sel.aus,function(v){sel.aus=v}),
       pick('Length','c-n',[5,10,15,20,30].map(function(x){return [x,x+' questions']}),sel.n,function(v){sel.n=Number(v)})),
     h('div',{class:'row ctl'},
       h('button',{class:'btn',disabled:!online||st.loading,onclick:startQuiz},st.loading?'Loading\u2026':'Start quiz'),
@@ -429,7 +430,7 @@ function hostSide(){
 }
 
 /* ---------- actions ---------- */
-function startQuiz(){send({t:'start',source:S.sel.src,cat:S.sel.cat,diff:S.sel.diff,n:S.sel.n,seen:S.seen})}
+function startQuiz(){send({t:'start',source:S.sel.src,cat:S.sel.cat,diff:S.sel.diff,n:S.sel.n,aus:S.sel.aus,seen:S.seen})}
 function primary(){
   var st=S.st;if(!st)return;
   if(st.phase==='lobby')startQuiz();
