@@ -22,6 +22,8 @@ if (!HOST_KEY) {
 const PUBLIC = path.join(__dirname, 'public');
 const HOSTDIR = [path.join(__dirname, 'docs'), path.join(__dirname, '..', 'docs')].find(d => fs.existsSync(path.join(d, 'index.html'))) || path.join(__dirname, 'docs');
 const BANK = JSON.parse(fs.readFileSync(path.join(__dirname, 'bank.json'), 'utf8')).items;
+const AUS = BANK.filter((q) => q.cat === 'Australia');
+const NONAUS = BANK.filter((q) => q.cat !== 'Australia');
 const BUILTIN_CATS = Array.from(new Set(BANK.map((q) => q.cat))).sort();
 const TDB_CATS = [
   [9, 'General Knowledge'], [10, 'Books'], [11, 'Film'], [12, 'Music'], [13, 'Musicals and Theatres'],
@@ -53,19 +55,20 @@ function builtinQuestions({ cat, diff, n }) {
 /* Always returns exactly n questions (the bank has more than 30), avoiding repeats.
    Order: the chosen topic + difficulty, then the topic at any difficulty, then anything else.
    Once every question has been used, the memory resets. */
-function pickBuiltin({ cat, diff, n, seen }) {
+function pickBuiltin({ cat, diff, n, seen, pool }) {
   seen = seen instanceof Set ? seen : new Set();
+  const P = pool || BANK;
   const wantCat = (q) => !cat || cat === 'all' || q.cat === cat;
   const wantDiff = (q) => !diff || diff === 'any' || q.diff === diff;
   const chosen = [], note = [];
   const take = (list) => { for (const q of shuffle(list.slice())) { if (chosen.length >= n) return; if (!chosen.includes(q)) chosen.push(q); } };
   let fresh = (q) => !usedIds.has(q.id) && !seen.has(q.id);
-  if (BANK.filter(fresh).length < n) { usedIds.clear(); seen = new Set(); fresh = (q) => true; note.push('Every question has been used, so they start again.'); }
-  take(BANK.filter((q) => fresh(q) && wantCat(q) && wantDiff(q)));
+  if (P.filter(fresh).length < n) { P.forEach((q) => usedIds.delete(q.id)); seen = new Set(); fresh = (q) => true; note.push('Every question has been used, so they start again.'); }
+  take(P.filter((q) => fresh(q) && wantCat(q) && wantDiff(q)));
   const exact = chosen.length;
-  take(BANK.filter((q) => fresh(q) && wantCat(q)));
-  take(BANK.filter(fresh));
-  take(BANK); // only if even unused ones ran out
+  take(P.filter((q) => fresh(q) && wantCat(q)));
+  take(P.filter(fresh));
+  take(P); // only if even unused ones ran out
   if (exact < n && (cat && cat !== 'all' || diff && diff !== 'any')) note.push('Only ' + exact + ' new questions matched, so ' + (n - exact) + ' more were added from other choices.');
   chosen.forEach((q) => usedIds.add(q.id));
   return { qs: shuffle(chosen).map(toQ), note: note.join(' ') };
@@ -122,23 +125,35 @@ async function openTdbQuestions({ cat, diff, n, seen }) {
   }
   return [];
 }
-async function loadQuestions(opts) {
-  const n = Math.min(Math.max(parseInt(opts.n, 10) || 10, 1), 30);
-  const seen = new Set((Array.isArray(opts.seen) ? opts.seen : []).filter((x) => typeof x === 'string' && x.length <= 14).slice(0, 800));
-  const o = { cat: opts.cat, diff: opts.diff, n, seen };
+/* Questions for the chosen source and topic, not counting the Australian share. */
+async function loadMain(opts, n, seen, pool) {
+  const o = { cat: opts.cat, diff: opts.diff, n, seen, pool };
   if (opts.source === 'opentdb') {
     try {
       const qs = await openTdbQuestions(o);
       if (qs.length >= n) return { qs: qs.slice(0, n), note: '' };
       if (qs.length) {
-        const extra = pickBuiltin({ cat: 'all', diff: o.diff, n: n - qs.length, seen });
+        const extra = pickBuiltin({ cat: 'all', diff: o.diff, n: n - qs.length, seen, pool });
         return { qs: qs.concat(extra.qs), note: 'Open Trivia DB only had ' + qs.length + ' for that choice, so ' + extra.qs.length + ' built-in questions were added.' };
       }
     } catch (e) { console.warn('[quiz] Open Trivia DB failed:', e.message); }
-    const fb = pickBuiltin({ cat: 'all', diff: o.diff, n, seen });
+    const fb = pickBuiltin({ cat: 'all', diff: o.diff, n, seen, pool });
     return { qs: fb.qs, note: 'Open Trivia DB did not answer, so built-in questions were used.' };
   }
   return pickBuiltin(o);
+}
+const AUS_SHARE = { lots: 0.5, some: 0.25, none: 0 };
+async function loadQuestions(opts) {
+  const n = Math.min(Math.max(parseInt(opts.n, 10) || 10, 1), 30);
+  const seen = new Set((Array.isArray(opts.seen) ? opts.seen : []).filter((x) => typeof x === 'string' && x.length <= 14).slice(0, 800));
+  const wantAus = opts.source !== 'opentdb' && opts.cat === 'Australia'; // the Australia topic: all Australian
+  if (wantAus) return pickBuiltin({ cat: 'Australia', diff: opts.diff, n, seen });
+  const share = AUS_SHARE[opts.aus] !== undefined ? AUS_SHARE[opts.aus] : AUS_SHARE.lots;
+  const nAus = share > 0 ? Math.min(Math.max(1, Math.round(n * share)), n - (n > 1 ? 1 : 0), AUS.length) : 0;
+  const main = await loadMain(opts, n - nAus, seen, NONAUS);
+  if (!nAus) return main;
+  const aus = pickBuiltin({ cat: 'all', diff: opts.diff, n: nAus, seen, pool: AUS });
+  return { qs: shuffle(main.qs.concat(aus.qs)), note: [main.note, aus.note].filter(Boolean).join(' ') };
 }
 
 /* ---------- game state ---------- */
