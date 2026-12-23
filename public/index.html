@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Quiz night host</title>
-<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#f9f5ed"><link rel="icon" href="icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&display=swap">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Quiz night</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%2326301f%27/%3E%3Ctext x=%2732%27 y=%2738%27 font-size=%2715%27 font-weight=%27700%27 text-anchor=%27middle%27 fill=%27%23f9f5ed%27 font-family=%27Segoe UI Symbol%2CNoto Sans%2CArial%2Csans-serif%27%3Eo%28%26gt%3B%CF%89%26lt%3B%29o%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&display=swap"></noscript>
 <style>
 
 :root{
@@ -213,23 +213,21 @@ input[type=text]:focus,textarea:focus,select:focus{border-color:var(--btn-bg);ou
 .tv ~ .tvhint{display:block;position:fixed;right:16px;bottom:12px;font:500 .8rem/1 var(--font-mono);color:var(--muted)}
 .dim{opacity:.4}
 
+.brand.kao{font-family:var(--font-display),"Segoe UI Symbol","Noto Sans","Apple Symbols",system-ui,sans-serif;font-weight:700;white-space:nowrap;letter-spacing:.02em;font-size:clamp(1.2rem,7.5vw,1.9rem);line-height:1}
+.top{flex-wrap:nowrap;min-width:0}
+.top .phase{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style></head><body>
-<header class="top"><span class="brand">Quiz night</span><span class="phase" id="pill">Connecting</span><span class="spacer"></span><button class="btn ghost small" id="tvbtn" type="button" hidden>TV mode</button></header>
+<header class="top"><span class="brand kao" role="img" aria-label="Quiz night">o(&gt;ω&lt;)o</span><span class="phase" id="pill">Join</span></header>
 <div id="app"></div>
-<div class="tvhint">Space: next step &middot; Esc: show controls</div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="config.js"></script>
-<script>if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})})}</script>
 <script>
 (function(){
 'use strict';
 var $=function(s){return document.querySelector(s)};
 var root=$('#app'),LET=['A','B','C','D'];
-var S={authed:false,key:'',st:null,cfg:null,offset:0,tv:false,needKey:false,keyErr:'',retry:0,stop:false,dirty:false,ws:null,note:'',
-  sel:{src:'opentdb',cat:'all',diff:'any',n:10}};
-try{S.key=localStorage.getItem('quizHostKey')||''}catch(e){}
-try{S.seen=JSON.parse(localStorage.getItem('quizSeen')||'[]')}catch(e){S.seen=[]}
-if(!Array.isArray(S.seen))S.seen=[];
+var S={ws:null,open:false,retry:0,st:null,offset:0,pid:'',name:'',joined:false,joining:false,rejected:'',kicked:false,
+  pick:null,lockedFor:null,dirty:false,formCode:'',formName:'',resumed:false};
+try{S.pid=localStorage.getItem('quizPid')||'';S.formName=localStorage.getItem('quizName')||''}catch(e){}
 
 /* ---------- helpers ---------- */
 function h(tag,props){
@@ -251,56 +249,53 @@ function add(el,kid){
 }
 function fmt(n){return Math.round(n).toLocaleString()}
 function str(v){return typeof v==='string'?v:''}
+function ordinal(n){var s=['th','st','nd','rd'],v=n%100;return n+(s[(v-20)%10]||s[v]||s[0])}
 var toastTimer=null;
-function toast(msg){var t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove('show')},4200)}
+function toast(msg){var t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove('show')},3500)}
 function pcol(id){var x=0;id=str(id);for(var i=0;i<id.length;i++)x=(x*31+id.charCodeAt(i))>>>0;return 'var(--t'+(x%8)+')'}
-function serverBase(){var b=(window.QUIZ_SERVER||'').trim();return b||location.origin}
-function wsUrl(){return serverBase().replace(/^http/,'ws').replace(/\/+$/,'')+'/ws'}
+function wsUrl(){return location.origin.replace(/^http/,'ws')+'/ws'}
 function send(o){if(S.ws&&S.ws.readyState===1)S.ws.send(JSON.stringify(o))}
 function remaining(){
   var q=S.st&&S.st.q;if(!q||S.st.phase!=='question')return 0;
   return Math.max(0,q.seconds-(Date.now()+S.offset-q.startedAt)/1000);
 }
+function saveId(){try{localStorage.setItem('quizPid',S.pid);localStorage.setItem('quizName',S.name)}catch(e){}}
+function clearId(){S.pid='';try{localStorage.removeItem('quizPid')}catch(e){}}
 
 /* ---------- connection ---------- */
 function connect(){
-  if(!S.key){S.needKey=true;render();return}
-  if(!/^https?:/.test(serverBase())){S.fatal='Set QUIZ_SERVER in config.js to your Render address.';render();return}
   var ws=new WebSocket(wsUrl());S.ws=ws;
-  ws.onopen=function(){S.retry=0;send({t:'host',key:S.key});render()};
+  ws.onopen=function(){S.open=true;S.retry=0;if(S.pid)send({t:'resume',pid:S.pid});else S.resumed=true;render()};
   ws.onmessage=function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}handle(m)};
   ws.onclose=function(){
     if(S.ws!==ws)return;
-    S.authed=false;render();
-    if(S.key&&!S.stop){S.retry++;setTimeout(connect,Math.min(1000*S.retry,5000))}
+    S.open=false;S.joining=false;render();
+    S.retry++;setTimeout(connect,Math.min(1000*S.retry,5000));
   };
   ws.onerror=function(){};
 }
 function handle(m){
-  if(m.t==='hostok'){S.authed=true;S.cfg=m.cfg;S.note='';render()}
-  else if(m.t==='badkey'){S.stop=true;S.key='';try{localStorage.removeItem('quizHostKey')}catch(e){}S.needKey=true;S.keyErr='That key did not match.';render()}
-  else if(m.t==='replaced'){S.stop=true;S.authed=false;S.note='Another window took over as host. Reload this page to take control back.';render()}
-  else if(m.t==='state'){S.st=m;S.offset=m.now-Date.now();render()}
-  else if(m.t==='toast'){toast(m.msg)}
-  else if(m.t==='seen'){S.seen=S.seen.concat(m.keys||[]).slice(-600);try{localStorage.setItem('quizSeen',JSON.stringify(S.seen))}catch(e){}}
+  if(m.t==='joined'){S.pid=m.pid;S.name=m.name;S.joined=true;S.joining=false;S.rejected='';S.kicked=false;S.resumed=true;saveId();render()}
+  else if(m.t==='rejected'){S.joining=false;S.joined=false;S.rejected=m.reason;S.resumed=true;render()}
+  else if(m.t==='unknown'){clearId();S.joined=false;S.resumed=true;render()}
+  else if(m.t==='kicked'){clearId();S.joined=false;S.kicked=true;S.st=null;render()}
+  else if(m.t==='state'){if(m.phase!=='question')S.lockedFor=null;S.st=m;S.offset=m.now-Date.now();if(m.me&&m.me.answered!=null)S.pick=null;render()}
 }
 
 /* ---------- views ---------- */
 function render(){
   var a=document.activeElement;
-  if(a&&root.contains(a)&&/^(INPUT|SELECT)$/.test(a.tagName)){S.dirty=true;return}
+  if(a&&root.contains(a)&&a.tagName==='INPUT'){S.dirty=true;return}
   S.dirty=false;
-  root.className=S.tv?'tv':'';
-  var view;
-  if(S.fatal)view=card('Quiz night',h('p',null,S.fatal));
-  else if(S.note)view=card('Host',h('p',null,S.note));
-  else if(S.needKey)view=keyView();
-  else if(!S.authed||!S.st)view=connView();
-  else view=hostView();
-  root.replaceChildren(view);
+  var wrap=h('main',{class:'phone'});
+  if(!S.open)wrap.append(h('div',{class:'banner'},S.retry>1?'Still connecting. The server may be waking up, give it a minute.':'Connecting\u2026'));
+  if(S.joined&&S.st&&S.st.me)wrap.append(joinedView());
+  else if(S.open&&!S.resumed)wrap.append(h('div',{class:'card'},h('p',{class:'muted'},'Connecting\u2026')));
+  else if(S.joined)wrap.append(h('div',{class:'card'},h('p',{class:'muted'},'Loading\u2026')));
+  else wrap.append(joinCard());
+  root.replaceChildren(wrap);
   var st=S.st,labels={lobby:'Lobby',reveal:'Answer',scores:'Scores',final:'Final'};
-  $('#pill').textContent=!S.authed||!st?'Connecting':st.phase==='question'?'Question '+(st.q.index+1)+' of '+st.q.total:(labels[st.phase]||'Lobby');
-  $('#tvbtn').hidden=!(S.authed&&st);
+  $('#pill').textContent=!st||!S.joined?'Join':st.phase==='question'?'Question '+(st.q.index+1)+' of '+st.q.total:(labels[st.phase]||'Lobby');
   tick();
 }
 document.addEventListener('focusout',function(e){
@@ -308,143 +303,96 @@ document.addEventListener('focusout',function(e){
   if(e.relatedTarget&&root.contains(e.relatedTarget))return;
   setTimeout(function(){if(S.dirty)render()},0);
 });
-function card(title,body){return h('div',{class:'phone'},h('div',{class:'card'},h('h1',null,title),body))}
-function keyView(){
-  var inp=h('input',{type:'password',id:'hostkey',name:'hostkey',placeholder:'Host key',autocomplete:'current-password','aria-label':'Host key'});
-  return h('div',{class:'phone'},h('div',{class:'card'},h('h1',null,'Host sign in'),
-    S.keyErr?h('div',{class:'banner bad',role:'alert'},S.keyErr):null,
-    h('p',{class:'muted'},'Enter the HOST_KEY you set on your server.'),
-    h('form',{class:'joinform',onsubmit:function(e){
-      e.preventDefault();var v=inp.value.trim();if(!v)return;
-      S.key=v;try{localStorage.setItem('quizHostKey',v)}catch(x){}
-      S.needKey=false;S.keyErr='';S.stop=false;S.retry=0;connect();
-    }},inp,h('button',{class:'btn',type:'submit'},'Continue'))));
+function joinCard(){
+  var code=h('input',{type:'text',id:'pcode',name:'pcode',class:'codein',maxlength:'8',placeholder:'Code',autocomplete:'off',autocapitalize:'characters',spellcheck:'false','aria-label':'Join code'});
+  code.value=S.formCode;
+  var inp=h('input',{type:'text',id:'pname',name:'pname',maxlength:'20',placeholder:'Your name',autocomplete:'nickname','aria-label':'Your name'});
+  inp.value=S.formName;
+  var msg=S.kicked?'You were removed from the game. You can join again with the code.'
+    :S.rejected==='code'?'That code did not match. Check the big screen and try again.'
+    :S.rejected==='name'?'Enter a name first.'
+    :S.rejected==='full'?'This game is full.':'';
+  return h('div',{class:'card'},h('h1',null,'Join the quiz'),
+    msg?h('div',{class:'banner bad',role:'alert'},msg):null,
+    h('form',{class:'sidegroup',onsubmit:function(e){e.preventDefault();joinGame(code.value,inp.value)}},
+      h('div',{class:'field'},h('label',{for:'pcode'},'Join code'),code),
+      h('div',{class:'field'},h('label',{for:'pname'},'Your name'),inp),
+      h('button',{class:'btn',type:'submit',disabled:S.joining||!S.open},S.joining?'Joining\u2026':'Join')));
 }
-function connView(){
-  return card('Connecting\u2026',h('div',null,
-    h('p',{class:'muted'},S.retry>1?'Still trying. A free Render server can take about a minute to wake up.':'Reaching the quiz server.')));
+function joinGame(code,name){
+  S.formCode=String(code).toUpperCase().replace(/[^A-Z0-9]/g,'');S.formName=name.trim().slice(0,20);
+  if(!S.formCode){toast('Enter the code from the big screen.');return}
+  if(!S.formName){toast('Enter a name first.');return}
+  S.joining=true;S.rejected='';S.kicked=false;render();
+  send({t:'join',code:S.formCode,name:S.formName});
 }
-function hostView(){
-  return h('div',{class:'host'},hostStage(),hostSide());
-}
-function hostStage(){
-  var p=S.st.phase;
-  if(p==='question')return hostQuestion();
-  if(p==='reveal')return hostReveal();
-  if(p==='scores')return hostScores();
-  if(p==='final')return hostFinal();
-  return hostLobby();
-}
-function optionsGrid(q,rev){
-  return h('div',{class:'opts'},q.options.map(function(text,i){
-    var cls='opt o'+i;if(rev)cls+=rev.correct===i?' right':' dim';
-    return h('div',{class:cls},h('span',{class:'ltr'},LET[i]),h('span',{class:'ot'},str(text)),
-      rev?h('span',{class:'cnt'},(rev.counts&&rev.counts[i])||0):null);
-  }));
+function joinedView(){
+  var st=S.st,me=st.me,frag=document.createDocumentFragment();
+  frag.append(h('div',{class:'card',style:'padding:12px 16px'},
+    h('div',{class:'row between'},
+      h('div',{class:'mychip',style:'--tc:'+pcol(me.id)},h('span',{class:'dot'}),h('span',null,str(me.name))),
+      h('span',{class:'muted'},st.phase==='lobby'?'':fmt(me.pts)+' pts'))));
+  if(st.phase==='question')frag.append(questionView());
+  else if(st.phase==='reveal')frag.append(revealView());
+  else if(st.phase==='scores'||st.phase==='final')frag.append(standingsView());
+  else frag.append(h('div',{class:'card'},h('h2',null,'You are in'),
+    h('p',{class:'muted'},'Waiting for the host to start the quiz.'),
+    h('div',{class:'chips'},st.players.map(function(x){return h('span',{class:'chip plain'},str(x.name))}))));
+  return frag;
 }
 function board(rows,max){
-  if(!rows.length)return h('p',{class:'muted'},'No players yet.');
   var top=Math.max.apply(null,[1].concat(rows.map(function(r){return r.pts})));
   return h('ol',{class:'lb'},rows.slice(0,max||99).map(function(r,i){
-    return h('li',{style:'--tc:'+pcol(r.id)+';--w:'+Math.round(r.pts/top*100)+'%'},
+    return h('li',{class:r.id===S.pid?'me':'',style:'--tc:'+pcol(r.id)+';--w:'+Math.round(r.pts/top*100)+'%'},
       h('span',{class:'rk'},i+1),h('span',{class:'nm'},h('i',{class:'sw'}),str(r.name)),
       h('span',{class:'sc'},fmt(r.pts),r.last>0?h('em',null,'+'+fmt(r.last)):null));
   }));
 }
-function pick(label,id,opts,cur,set){
-  return h('div',{class:'field'},h('label',{for:id},label),
-    h('select',{id:id,onchange:function(e){set(e.target.value);e.target.blur();render()}},
-      opts.map(function(o){return h('option',{value:o[0],selected:String(o[0])===String(cur)},o[1])})));
+function myChoice(){
+  var st=S.st;
+  if(st.me.answered!=null)return st.me.answered;
+  if(S.pick&&S.pick.qi===st.q.index)return S.pick.c;
+  return null;
 }
-function hostLobby(){
-  var st=S.st,cfg=S.cfg||{builtinCats:[],tdbCats:[]},sel=S.sel;
-  var online=st.players.filter(function(p){return p.connected}).length;
-  var catOpts=[['all','All categories']].concat(sel.src==='opentdb'
-    ?cfg.tdbCats.map(function(c){return [c.id,c.name]}):cfg.builtinCats.map(function(c){return [c,c]}));
-  return h('section',{class:'stage'},
-    h('p',{class:'eyebrow'},'Join code'),
-    h('div',{class:'code','aria-label':'Join code'},st.code),
-    h('p',{class:'lede'},'On your phone, open '+(window.QUIZ_PLAYER_URL||(window.QUIZ_SERVER?window.QUIZ_SERVER.replace(/^https?:\/\//,'').replace(/\/+$/,''):location.host))+', enter this code and pick a name.'),
-    h('div',{class:'row ctl'},
-      h('span',{class:'tnum'},online),h('span',{class:'muted'},online===1?'player in':'players in'),
-      h('button',{class:'btn ghost small',onclick:function(){send({t:'newcode'})}},'New code')),
-    h('div',{class:'cfg ctl'},
-      pick('Questions from','c-src',[['opentdb','Internet (Open Trivia DB)'],['builtin','Built-in ('+(cfg.bankSize||0)+')']],sel.src,function(v){sel.src=v;sel.cat='all'}),
-      pick('Category','c-cat',catOpts,sel.cat,function(v){sel.cat=v}),
-      pick('Difficulty','c-diff',[['any','Any difficulty'],['easy','Easy'],['medium','Medium'],['hard','Hard']],sel.diff,function(v){sel.diff=v}),
-      pick('Length','c-n',[5,10,15,20,30].map(function(x){return [x,x+' questions']}),sel.n,function(v){sel.n=Number(v)})),
-    h('div',{class:'row ctl'},
-      h('button',{class:'btn',disabled:!online||st.loading,onclick:startQuiz},st.loading?'Loading\u2026':'Start quiz'),
-      h('span',{class:'muted'},!online?'Waiting for the first player.':'')));
-}
-function hostQuestion(){
-  var st=S.st,q=st.q;
-  return h('section',{class:'stage'},
-    h('div',{class:'qmeta'},h('span',{class:'eyebrow'},'Question '+(q.index+1)+' of '+q.total+(q.cat?' \u00b7 '+str(q.cat):'')),h('span',{class:'tnum','data-timer-num':''},q.seconds)),
+function questionView(){
+  var st=S.st,q=st.q,mc=myChoice(),mine=mc!=null,rem=remaining(),open=!mine&&rem>0;
+  return h('div',{class:'card'},
+    h('div',{class:'qmeta'},h('span',{class:'eyebrow'},'Question '+(q.index+1)+' of '+q.total+(q.cat?' \u00b7 '+str(q.cat):'')),h('span',{class:'tnum','data-timer-num':''},Math.ceil(rem))),
     h('div',{class:'timer','aria-hidden':'true'},h('i',{'data-timer-bar':''})),
-    h('h1',{class:'qtext'},str(q.text)),
-    optionsGrid(q),
-    h('div',{class:'row between'},
-      h('span',{class:'muted'},st.answered+' of '+st.players.length+' answered'),
-      h('button',{class:'btn ctl',onclick:function(){send({t:'reveal'})}},'Reveal answer')));
+    h('h2',{style:'font-size:1.35rem;line-height:1.2'},str(q.text)),
+    h('div',{class:'opts'},q.options.map(function(text,i){
+      return h('button',{class:'opt o'+i+(mc===i?' mine':'')+(mine&&mc!==i?' dim':''),disabled:!open,onclick:function(){answer(i)}},
+        h('span',{class:'ltr'},LET[i]),h('span',{class:'ot'},str(text)),mc===i?h('span',{class:'tag'},'Locked in'):null);
+    })),
+    mine?h('p',{class:'muted'},'Locked in. Waiting for the others.'):(rem<=0?h('p',{class:'muted'},'Time is up.'):null));
 }
-function hostReveal(){
-  var st=S.st,q=st.q,rv=st.reveal||{},last=q.index+1>=q.total;
-  var movers=st.players.filter(function(r){return r.last>0}).sort(function(a,b){return b.last-a.last}).slice(0,3);
-  return h('section',{class:'stage'},
-    h('div',{class:'qmeta'},h('span',{class:'eyebrow'},'Answer, question '+(q.index+1)+' of '+q.total),h('span',{class:'muted'},(rv.answered||0)+' answered')),
-    h('h1',{class:'qtext'},str(q.text)),
-    optionsGrid(q,rv),
-    movers.length?h('p',{class:'muted'},'Fastest correct: '+movers.map(function(m){return str(m.name)+' (+'+fmt(m.last)+')'}).join(', ')):h('p',{class:'muted'},'Nobody got it.'),
-    h('div',{class:'row ctl'},
-      h('button',{class:'btn',onclick:function(){send({t:'next'})}},last?'Final results':'Next question'),
-      h('button',{class:'btn ghost',onclick:function(){send({t:'scores'})}},'Scores')));
+function answer(i){
+  var st=S.st;if(!st||st.phase!=='question'||myChoice()!=null)return;
+  S.pick={qi:st.q.index,c:i};render();
+  send({t:'answer',c:i});
 }
-function hostScores(){
-  var st=S.st,q=st.q,last=q.index+1>=q.total;
-  return h('section',{class:'stage'},
-    h('p',{class:'eyebrow'},'After question '+(q.index+1)),
-    h('h1',{class:'big'},'Scores'),
-    board(st.players,10),
-    h('div',{class:'row ctl'},h('button',{class:'btn',onclick:function(){send({t:'next'})}},last?'Final results':'Next question')));
+function revealView(){
+  var st=S.st,rv=st.reveal||{},q=st.q,me=st.me,mc=me.answered;
+  var got=mc!=null&&mc===rv.correct;
+  var v=h('div',{class:'verdict '+(got?'yes':mc!=null?'no':'none')},
+    h('b',null,got?'Correct':mc!=null?'Not this time':'No answer'),
+    got?h('span',null,'+'+fmt(me.last)+' points'):null,
+    h('small',null,'Answer: '+LET[rv.correct]+', '+str(q.options[rv.correct])));
+  var pos=st.players.findIndex(function(r){return r.id===S.pid})+1;
+  return h('div',{class:'phone',style:'max-width:none;margin:0'},v,
+    h('div',{class:'card'},h('h2',null,'Scores'),
+      pos?h('p',{class:'muted'},'You are '+ordinal(pos)+' of '+st.players.length+'.'):null,
+      board(st.players,5)),
+    h('p',{class:'muted'},'Waiting for the host to continue.'));
 }
-function hostFinal(){
-  var rows=S.st.players,w=rows[0];
-  return h('section',{class:'stage'},
-    h('p',{class:'eyebrow'},'Final result'),
-    w&&w.pts>0?h('div',{class:'winner',style:'--tc:'+pcol(w.id)},h('span',{class:'muted'},'Winner'),h('b',null,str(w.name))):h('h1',{class:'big'},'That is the quiz'),
-    board(rows,8),
-    h('div',{class:'row ctl'},h('button',{class:'btn',onclick:function(){send({t:'reset'})}},'Play again')));
+function standingsView(){
+  var st=S.st,rows=st.players,w=rows[0];
+  return h('div',{class:'phone',style:'max-width:none;margin:0'},
+    h('div',{class:'card'},
+      h('p',{class:'eyebrow'},st.phase==='final'?'Final result':'Scores'),
+      st.phase==='final'&&w&&w.pts>0?h('div',{class:'winner',style:'--tc:'+pcol(w.id)},h('span',{class:'muted'},'Winner'),h('b',null,str(w.name))):null,
+      board(rows,10)));
 }
-function hostSide(){
-  var st=S.st,rows=st.players;
-  return h('aside',{class:'side'},
-    h('div',{class:'side-head'},h('h2',null,'Players ('+rows.length+')'),h('span',{class:'phase'},'Code '+st.code)),
-    rows.length?h('div',{class:'sidegroup'},rows.map(function(r){
-      return h('div',{class:'prow'+(r.connected?'':' off'),style:'--tc:'+pcol(r.id)},h('i',{class:'sw'}),h('span',{class:'pn'},str(r.name)),
-        h('span',{class:'ps'},st.phase==='lobby'?'':fmt(r.pts)),
-        h('button',{class:'xbtn','aria-label':'Remove '+str(r.name),title:'Remove player',onclick:function(){send({t:'kick',pid:r.id})}},'\u00d7'));
-    })):h('p',{class:'muted'},'Players appear here when they join.'),
-    st.phase!=='lobby'?h('div',{class:'row'},h('button',{class:'btn danger small',onclick:function(){send({t:'reset'})}},'End and reset')):null);
-}
-
-/* ---------- actions ---------- */
-function startQuiz(){send({t:'start',source:S.sel.src,cat:S.sel.cat,diff:S.sel.diff,n:S.sel.n,seen:S.seen})}
-function primary(){
-  var st=S.st;if(!st)return;
-  if(st.phase==='lobby')startQuiz();
-  else if(st.phase==='question')send({t:'reveal'});
-  else if(st.phase==='reveal'||st.phase==='scores')send({t:'next'});
-}
-function setTv(on){S.tv=on;render()}
-$('#tvbtn').addEventListener('click',function(){setTv(!S.tv)});
-document.addEventListener('keydown',function(e){
-  var tag=e.target&&e.target.tagName;
-  if(e.key==='Escape'&&S.tv){setTv(false);return}
-  if(tag==='INPUT'||tag==='SELECT'||tag==='BUTTON'||tag==='TEXTAREA')return;
-  if(e.key==='h'||e.key==='H'){setTv(!S.tv);return}
-  if(e.key===' '||e.key==='Enter'||e.key==='ArrowRight'){e.preventDefault();primary()}
-});
 
 /* ---------- timer ---------- */
 function tick(){
@@ -452,6 +400,8 @@ function tick(){
   var r=remaining(),secs=st.q.seconds;
   document.querySelectorAll('[data-timer-num]').forEach(function(el){el.textContent=Math.ceil(r)});
   document.querySelectorAll('[data-timer-bar]').forEach(function(el){el.style.transform='scaleX('+(r/secs)+')';el.style.background=r<=5?'var(--a)':''});
+  var key=st.q.index;
+  if(r<=0&&S.lockedFor!==key){S.lockedFor=key;render()}
 }
 setInterval(tick,200);
 
